@@ -6,8 +6,6 @@ Usa únicamente librerías estándar y openpyxl (puro Python, sin DLLs C de NumP
 import os
 import re
 import socket
-import subprocess
-import time
 import unicodedata
 import openpyxl
 from selenium import webdriver
@@ -24,88 +22,17 @@ def is_port_open(port: int = 9222, host: str = "127.0.0.1") -> bool:
         return False
 
 
-def get_chrome_user_data_dir() -> str:
-    """Retorna la ruta del directorio User Data de Google Chrome en Windows."""
-    local_app_data = os.environ.get("LOCALAPPDATA", "")
-    if local_app_data:
-        path = os.path.join(local_app_data, "Google", "Chrome", "User Data")
-        if os.path.exists(path):
-            return path
-    return ""
-
-
-def get_chrome_profiles() -> list[dict]:
+def get_app_chrome_profile_dir() -> str:
     """
-    Detecta los perfiles de usuario creados en Google Chrome.
-    Retorna: [{'id': 'Profile 2', 'name': 'UPP', 'email': 'arliconar@upp.edu.mx', 'display': '...'}, ...]
+    Retorna un directorio de perfil persistente exclusivo para la aplicación.
+    Chrome 136+ bloquea Selenium/DevTools sobre la carpeta por defecto de Chrome,
+    por lo que usar un directorio dedicado evita errores, guarda contraseñas/sesión
+    y no interfiere con el Chrome personal del usuario.
     """
-    profiles = []
-    user_data = get_chrome_user_data_dir()
-    if not user_data:
-        return profiles
-
-    local_state_file = os.path.join(user_data, "Local State")
-    if os.path.exists(local_state_file):
-        try:
-            import json
-            with open(local_state_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                info_cache = data.get("profile", {}).get("info_cache", {})
-                for p_id, info in info_cache.items():
-                    name = info.get("name", p_id)
-                    email = info.get("user_name", "")
-                    display = f"{name} ({email})" if email else name
-                    profiles.append({
-                        "id": p_id,
-                        "name": name,
-                        "email": email,
-                        "display": display
-                    })
-        except Exception:
-            pass
-
-    if not profiles and os.path.exists(os.path.join(user_data, "Default")):
-        profiles.append({"id": "Default", "name": "Principal", "email": "", "display": "Default"})
-
-    return profiles
-
-
-def get_best_profile_id(profiles: list[dict]) -> str:
-    """Selecciona de forma inteligente el mejor perfil (priorizando cuentas institucionales UPP)."""
-    if not profiles:
-        return "Default"
-
-    # Prioridad 1: Que contenga "upp" en nombre o correo
-    for p in profiles:
-        combined = f"{p.get('name', '')} {p.get('email', '')}".lower()
-        if "upp" in combined:
-            return p["id"]
-
-    # Prioridad 2: Perfil Default
-    for p in profiles:
-        if p["id"] == "Default":
-            return "Default"
-
-    return profiles[0]["id"]
-
-
-def is_chrome_running() -> bool:
-    """Verifica si hay procesos de Chrome actualmente activos en Windows."""
-    try:
-        output = subprocess.check_output('tasklist /FI "IMAGENAME eq chrome.exe" /NH', shell=True, text=True)
-        return "chrome.exe" in output.lower()
-    except Exception:
-        return False
-
-
-def close_chrome() -> bool:
-    """Cierra los procesos residuales de Chrome para liberar el archivo de bloqueo del perfil."""
-    try:
-        subprocess.run('taskkill /F /IM chrome.exe /T', shell=True, capture_output=True)
-        time.sleep(1.0)
-        return True
-    except Exception:
-        return False
+    base_dir = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    profile_dir = os.path.join(base_dir, "AsignadorSIIUPP", "ChromeProfile")
+    os.makedirs(profile_dir, exist_ok=True)
+    return profile_dir
 
 
 def normalize_text(text: str) -> str:
@@ -134,10 +61,11 @@ class BrowserManager:
     def __init__(self):
         self.driver = None
 
-    def connect_or_launch(self, profile_id: str | None = None, force_close_running: bool = False, remote_port: int = 9222) -> tuple[bool, str]:
+    def connect_or_launch(self, remote_port: int = 9222) -> tuple[bool, str]:
         """
         Intenta conectarse a un Chrome ya abierto si el puerto está escuchando.
-        Si no, abre una nueva instancia de Chrome cargando el perfil del usuario (con sus contraseñas guardadas).
+        Si no, abre una instancia de Chrome con un perfil persistente exclusivo de la app
+        (guarda sesión y contraseñas sin cerrar ni afectar tu Chrome personal).
         """
         # 1. Intentar conectar a Chrome existente solo si el puerto está activo
         if is_port_open(remote_port):
@@ -151,14 +79,7 @@ class BrowserManager:
             except Exception:
                 pass
 
-        # 2. Verificar si Chrome ya está corriendo en la máquina
-        if is_chrome_running():
-            if force_close_running:
-                close_chrome()
-            else:
-                return False, "CHROME_RUNNING"
-
-        # 3. Abrir Chrome con el perfil del usuario
+        # 2. Abrir Chrome con el perfil persistente dedicado de la aplicación
         try:
             options = Options()
             options.add_argument("--start-maximized")
@@ -166,19 +87,16 @@ class BrowserManager:
             options.add_experimental_option("excludeSwitches", ["enable-automation"])
             options.add_experimental_option("useAutomationExtension", False)
 
-            user_data_dir = get_chrome_user_data_dir()
-            if user_data_dir:
-                options.add_argument(f"--user-data-dir={user_data_dir}")
-                if profile_id:
-                    options.add_argument(f"--profile-directory={profile_id}")
+            profile_dir = get_app_chrome_profile_dir()
+            options.add_argument(f"--user-data-dir={profile_dir}")
 
             self.driver = webdriver.Chrome(options=options)
             self.driver.get(self.UPP_LOGIN_URL)
-            return True, "Chrome abierto exitosamente con tu perfil y contraseñas."
+            return True, "Chrome abierto con el perfil guardado de la aplicación."
         except Exception as e:
             err_msg = str(e)
             if "already in use" in err_msg.lower() or "lockfile" in err_msg.lower():
-                return False, "CHROME_RUNNING"
+                return False, "Ya hay una ventana de Chrome abierta por esta aplicación. Ciérrala e intenta de nuevo."
             if "binary_location" in err_msg.lower() or "cannot find chrome" in err_msg.lower():
                 return False, "No se encontró Google Chrome instalado en tu computadora."
             return False, f"No se pudo iniciar Chrome: {err_msg}"

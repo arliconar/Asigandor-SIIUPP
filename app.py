@@ -12,8 +12,6 @@ from core import (
     BrowserManager,
     ExcelManager,
     clean_matricula,
-    get_chrome_profiles,
-    get_best_profile_id
 )
 
 
@@ -30,7 +28,6 @@ class SIIUPPApp:
         self.excel_file_path: str = ""
         self.df_excel = None
         self.matched_data: list[dict] = []
-        self.chrome_profiles = get_chrome_profiles()
 
         # Estilo visual
         self._configure_styles()
@@ -119,31 +116,10 @@ class SIIUPPApp:
         ttk.Label(card1, text="1. Navegador Chrome (SIIUPP)", style="SectionTitle.TLabel").pack(anchor="w")
         lbl_instr1 = ttk.Label(
             card1,
-            text="Abre Chrome con tu perfil, inicia sesión y elige tu grupo.\nAl ver las calificaciones, haz clic en 'Detectar Alumnos'.",
+            text="Abre Chrome (guarda tu sesión y contraseñas de SIIUPP),\nelige tu grupo y haz clic en 'Detectar Alumnos'.",
             foreground=self.COLOR_MUTED
         )
-        lbl_instr1.pack(anchor="w", pady=(3, 6))
-
-        # Selector de perfil de Chrome
-        profile_row = tk.Frame(card1, bg=self.COLOR_CARD)
-        profile_row.pack(fill=tk.X, pady=(0, 6))
-
-        tk.Label(profile_row, text="Perfil Chrome:", bg=self.COLOR_CARD, font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT, padx=(0, 6))
-        self.var_profile = tk.StringVar()
-        profile_displays = [p["display"] for p in self.chrome_profiles]
-        if not profile_displays:
-            profile_displays = ["Default"]
-
-        self.cb_profile = ttk.Combobox(profile_row, textvariable=self.var_profile, values=profile_displays, state="readonly")
-        self.cb_profile.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        best_id = get_best_profile_id(self.chrome_profiles)
-        for p in self.chrome_profiles:
-            if p["id"] == best_id:
-                self.var_profile.set(p["display"])
-                break
-        if not self.var_profile.get() and profile_displays:
-            self.var_profile.set(profile_displays[0])
+        lbl_instr1.pack(anchor="w", pady=(3, 8))
 
         btn_row1 = tk.Frame(card1, bg=self.COLOR_CARD)
         btn_row1.pack(fill=tk.X, pady=4)
@@ -270,44 +246,29 @@ class SIIUPPApp:
         self.lbl_action_status.pack(side=tk.LEFT, pady=4)
 
     def on_open_chrome(self):
-        """Abre o se conecta a Chrome cargando el perfil seleccionado."""
-        selected_display = self.var_profile.get()
-        selected_id = "Default"
-        for p in self.chrome_profiles:
-            if p.get("display") == selected_display:
-                selected_id = p["id"]
-                break
+        """Abre o se conecta a Chrome usando el perfil persistente de la aplicación."""
+        self.lbl_browser_status.config(text="🟡 Conectando con Chrome...", foreground="#D97706")
+        self.btn_open_chrome.config(state="disabled")
 
-        def run(force_close=False):
-            self.lbl_browser_status.config(text="🟡 Conectando con Chrome...", foreground="#D97706")
-            ok, msg = self.browser_manager.connect_or_launch(profile_id=selected_id, force_close_running=force_close)
+        def run():
+            ok, msg = self.browser_manager.connect_or_launch()
 
-            if not ok and msg == "CHROME_RUNNING":
-                confirm = messagebox.askyesno(
-                    "Cerrar Chrome para abrir tu perfil",
-                    f"Google Chrome está actualmente abierto en tu computadora.\n\n"
-                    f"Para poder cargar tu perfil institucional ('{selected_display}') con tus contraseñas y cuentas guardadas, "
-                    f"Chrome necesita cerrarse antes de iniciarse.\n\n"
-                    f"¿Deseas cerrar las ventanas abiertas de Chrome ahora y continuar?"
-                )
-                if confirm:
-                    run(force_close=True)
+            def on_done():
+                self.btn_open_chrome.config(state="normal")
+                if ok:
+                    self.lbl_browser_status.config(text="🟢 Chrome conectado (Perfil guardado)", foreground=self.COLOR_SUCCESS)
+                    messagebox.showinfo(
+                        "Chrome Listo",
+                        f"{msg}\n\n"
+                        f"1. Inicia sesión en SIIUPP (si guardas tu contraseña en esta ventana, quedará recordada para siempre).\n"
+                        f"2. Selecciona tu grupo y entra a Captura de Calificaciones.\n"
+                        f"3. Regresa aquí y haz clic en 'Detectar Alumnos'."
+                    )
                 else:
-                    self.lbl_browser_status.config(text="⚪ Apertura cancelada (Chrome sigue abierto)", foreground=self.COLOR_MUTED)
-                return
+                    self.lbl_browser_status.config(text="🔴 Error al conectar Chrome", foreground="#DC2626")
+                    messagebox.showerror("Error de Chrome", msg)
 
-            if ok:
-                self.lbl_browser_status.config(text=f"🟢 Chrome conectado ({selected_display})", foreground=self.COLOR_SUCCESS)
-                messagebox.showinfo(
-                    "Chrome Listo con tu Perfil",
-                    f"Se abrió Google Chrome con el perfil '{selected_display}'.\n\n"
-                    f"1. Inicia sesión en SIIUPP (tus contraseñas deberían aparecer guardadas).\n"
-                    f"2. Selecciona tu grupo y entra a Captura de Calificaciones.\n"
-                    f"3. Regresa aquí y haz clic en 'Detectar Alumnos'."
-                )
-            else:
-                self.lbl_browser_status.config(text="🔴 Error al conectar Chrome", foreground="#DC2626")
-                messagebox.showerror("Error de Chrome", msg)
+            self.root.after(0, on_done)
 
         threading.Thread(target=run, daemon=True).start()
 
